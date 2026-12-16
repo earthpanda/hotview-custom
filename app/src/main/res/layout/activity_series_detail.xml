@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/series_detail_background">
+
+    <androidx.leanback.widget.VerticalGridView
+        android:id="@+id/series_sections"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:descendantFocusability="afterDescendants"
+        android:paddingHorizontal="40pt"
+        android:paddingTop="36pt"
+        android:paddingBottom="44pt"
+        android:scrollbars="none" />
+
+    <ImageView
+        android:id="@+id/series_related_hint"
+        android:layout_width="44pt"
+        android:layout_height="26pt"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="14pt"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_series_more_below"
+        android:visibility="gone" />
+
+</FrameLayout>
