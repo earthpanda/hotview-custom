@@ -1,0 +1,699 @@
+package com.earthpanda.hotview
+
+import android.graphics.Color
+
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.doOnNextLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.launch
+import java.time.ZonedDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class NewsReaderActivity : DesignPointsActivity() {
+    private var stories: List<NewsStory> = emptyList()
+    private var sourceGroups: List<List<NewsStory>> = emptyList()
+    private var sourceTitles: List<String> = emptyList()
+    private var sourceTabIds: List<Int> = emptyList()
+    private var selectedSource = 0
+    private lateinit var sourceTabs: RecyclerView
+    private lateinit var storyList: RecyclerView
+    private lateinit var storyAdapter: StoryAdapter
+    private lateinit var model: NewsFeedViewModel
+    private lateinit var snapshotLabel: TextView
+    private var snapshotTime: String = ""
+    private var snapshotId: String? = null
+
+    private fun formatTime(value: String, formatter: DateTimeFormatter): String = runCatching {
+        ZonedDateTime.parse(value, formatter).withZoneSameInstant(ZoneId.of("Asia/Shanghai"))
+            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    }.getOrDefault(value)
+
+    private val ink = NewsReaderPalette.ink
+    private val muted = NewsReaderPalette.muted
+    private val accent = NewsReaderPalette.accent
+    private val line = NewsReaderPalette.line
+    private val paper = NewsReaderPalette.paper
+    private val surfaceColor = NewsReaderPalette.surface
+    private val highlight = NewsReaderPalette.highlight
+    private var selected = 0
+    private val focusHandler = Handler(Looper.getMainLooper())
+    private var pendingSourcePosition: Int? = null
+    private var pendingStoryPosition: Int? = null
+    private val commitSourceFocus = Runnable { applyPendingSource() }
+    private val commitStoryFocus = Runnable { applyPendingStory() }
+    private lateinit var root: LinearLayout
+    private lateinit var readerPanel: LinearLayout
+    private val updateReaderFocus = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ ->
+        val focused = readerPanel.hasFocus()
+        if (focused == (readerPanel.foreground != null)) return@OnGlobalFocusChangeListener
+        readerPanel.foreground = if (focused) surface(Color.TRANSPARENT, accent, 3, 20) else null
+    }
+    private lateinit var sourceLabel: TextView
+    private lateinit var detailTitle: TextView
+    private lateinit var readerStatus: NewsLoadingView
+    private lateinit var feedStatus: NewsLoadingView
+    private lateinit var cover: ImageView
+    private var currentCoverUrl: String? = null
+    private var webView: WebView? = null
+    private var pendingLoad: Runnable? = null
+    private var loadTimeout: Runnable? = null
+    private var readerRequest: NewsPageState.Loading? = null
+    private var activeDocument: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        selected = savedInstanceState?.getInt("selected") ?: 0
+        selectedSource = savedInstanceState?.getInt("selectedSource") ?: 0
+        showFullscreen()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val browser = webView
+                if (browser?.hasFocus() == true) {
+                    browser.evaluateJavascript("window.todayNewsVideoFocus?.closePlayer() === true") { closed ->
+                        if (closed != "true" && browser === webView && browser.hasFocus()) focusStory()
+                    }
+                } else if (!readerHasFocus() || !focusStory()) {
+                    finish()
+                }
+            }
+        })
+        model = ViewModelProvider(this)[NewsFeedViewModel::class.java]
+        showHome()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                model.refresh()
+                launch { model.state.collect(::renderFeed) }
+                launch { model.page.collect(::renderPage) }
+            }
+        }
+    }
+
+    private fun renderFeed(state: NewsFeedState) {
+        when (state) {
+            NewsFeedState.Loading -> showFeedStatus("正在加载榜单", loading = true)
+            NewsFeedState.Unavailable -> showFeedStatus("榜单暂不可用 · 按确定重试", loading = false)
+            is NewsFeedState.Ready -> if (snapshotId != state.generatedAt) {
+                clearPendingFocus()
+                val hadStories = stories.isNotEmpty()
+                val oldSource = sourceTitles.getOrNull(selectedSource)
+                val oldUrl = stories.getOrNull(selected)?.url
+                updateSourceGroups(state.stories, oldSource)
+                snapshotTime = formatTime(state.generatedAt, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                selected = stories.indexOfFirst { it.url == oldUrl }.takeIf { it >= 0 }
+                    ?: selected.coerceIn(stories.indices)
+                snapshotId = state.generatedAt
+                sourceTabs.adapter?.notifyDataSetChanged()
+                sourceTabs.scrollToPosition(selectedSource)
+                feedStatus.visibility = View.GONE
+                renderStoryRows()
+                if (!hadStories || storyList.hasFocus()) focusStory()
+            }
+        }
+    }
+
+    private fun showFeedStatus(text: String, loading: Boolean) {
+        if (stories.isNotEmpty()) {
+            clearPendingFocus()
+            stories = emptyList()
+            sourceGroups = emptyList()
+            sourceTitles = emptyList()
+            sourceTabIds = emptyList()
+            snapshotId = null
+            snapshotTime = ""
+            snapshotLabel.text = ""
+            sourceTabs.adapter?.notifyDataSetChanged()
+            storyAdapter.notifyDataSetChanged()
+            webView?.let { browser ->
+                cancelPageLoad(browser)
+                browser.loadUrl("about:blank")
+            }
+            model.clearArticle()
+        }
+        val retry = if (loading) null else ({ model.refresh(force = true) })
+        feedStatus.show(text, loading, retry)
+        if (retry != null) feedStatus.requestFocus()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && stories.isNotEmpty() && webView != null) {
+            val handled = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> when {
+                    readerHasFocus() -> focusStory()
+                    storyList.hasFocus() -> {
+                        clearPendingStory()
+                        focusSource()
+                    }
+                    else -> false
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (storyList.hasFocus()) {
+                    applyPendingStory()
+                    focusReader()
+                } else false
+                KeyEvent.KEYCODE_DPAD_DOWN -> if (sourceTabs.hasFocus()) {
+                    applyPendingSource()
+                    focusStory()
+                } else readerHasFocus() && scrollReader(1)
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (storyList.hasFocus() && (pendingStoryPosition ?: selected) == 0) {
+                        clearPendingStory()
+                        focusSource()
+                    } else readerHasFocus() && scrollReader(-1)
+                }
+                else -> false
+            }
+            if (handled) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun focusStory() = focusItem(storyList, selected)
+
+    private fun alignFocusedItem(list: RecyclerView, item: View) {
+        list.post {
+            if (!item.hasFocus() || item.parent !== list) return@post
+            if (list.layoutManager?.canScrollHorizontally() == true) {
+                val midpoint = (list.paddingLeft + list.width - list.paddingRight) / 2
+                val offset = (item.left + item.right) / 2 - midpoint
+                if (offset != 0 && list.canScrollHorizontally(offset.compareTo(0))) {
+                    list.smoothScrollBy(offset, 0, null, 160)
+                }
+            } else {
+                val midpoint = (list.paddingTop + list.height - list.paddingBottom) / 2
+                val offset = (item.top + item.bottom) / 2 - midpoint
+                if (offset != 0 && list.canScrollVertically(offset.compareTo(0))) {
+                    list.smoothScrollBy(0, offset, null, 160)
+                }
+            }
+        }
+    }
+
+    private fun focusSource() = focusItem(sourceTabs, selectedSource)
+
+    private fun focusItem(list: RecyclerView, position: Int): Boolean {
+        val view = list.findViewHolderForAdapterPosition(position)?.itemView
+        if (view?.requestFocus() == true) return true
+        if (position !in 0 until (list.adapter?.itemCount ?: 0)) return false
+        list.scrollToPosition(position)
+        list.doOnNextLayout { list.findViewHolderForAdapterPosition(position)?.itemView?.requestFocus() }
+        return true
+    }
+
+    private fun scheduleSource(position: Int) {
+        clearPendingStory()
+        focusHandler.removeCallbacks(commitSourceFocus)
+        pendingSourcePosition = position
+        focusHandler.postDelayed(commitSourceFocus, 230L)
+    }
+
+    private fun scheduleStory(position: Int) {
+        clearPendingStory()
+        pendingStoryPosition = position
+        focusHandler.postDelayed(commitStoryFocus, 280L)
+    }
+
+    private fun applyPendingSource() {
+        focusHandler.removeCallbacks(commitSourceFocus)
+        val position = pendingSourcePosition ?: return
+        pendingSourcePosition = null
+        selectSource(position)
+    }
+
+    private fun applyPendingStory() {
+        val position = pendingStoryPosition ?: return
+        clearPendingStory()
+        if (position in stories.indices) select(position)
+    }
+
+    private fun clearPendingStory() {
+        focusHandler.removeCallbacks(commitStoryFocus)
+        pendingStoryPosition = null
+    }
+
+    private fun clearPendingFocus() {
+        focusHandler.removeCallbacks(commitSourceFocus)
+        pendingSourcePosition = null
+        clearPendingStory()
+    }
+
+    private fun readerHasFocus() = webView?.hasFocus() == true ||
+        (::readerStatus.isInitialized && readerStatus.hasFocus())
+
+    private fun focusReader() = when (model.page.value) {
+        is NewsPageState.Failed -> readerStatus.requestFocus()
+        else -> webView?.requestFocus() == true
+    }
+
+    private fun scrollReader(direction: Int): Boolean {
+        if (webView?.hasFocus() == true && model.page.value is NewsPageState.Ready) {
+            webView?.scrollBy(0, direction * points(150))
+        }
+        return true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("selected", selected)
+        outState.putInt("selectedSource", selectedSource)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun showHome() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(paper)
+            setPadding(points(32), points(24), points(32), points(24))
+        }
+        val columns = LinearLayout(this)
+        val navigation = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(label(getString(R.string.app_name), 23f, ink, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        snapshotLabel = label("", 15f, muted)
+        header.addView(snapshotLabel)
+        navigation.addView(header, block(bottom = 14))
+        sourceTabs = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@NewsReaderActivity, RecyclerView.HORIZONTAL, false)
+            adapter = SourceTabsAdapter()
+            itemAnimator = null
+            isFocusable = false
+            scrollToPosition(selectedSource)
+        }
+        navigation.addView(sourceTabs, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            bottomMargin = points(12)
+        })
+        storyAdapter = StoryAdapter()
+        storyList = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@NewsReaderActivity)
+            adapter = storyAdapter
+            itemAnimator = null
+            isFocusable = false
+        }
+        feedStatus = NewsLoadingView(this, paper)
+        val listPane = FrameLayout(this).apply {
+            addView(storyList, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(feedStatus, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        navigation.addView(listPane, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        columns.addView(navigation, LinearLayout.LayoutParams(0, MATCH_PARENT, 0.60f).apply {
+            marginEnd = points(26)
+        })
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = surface(surfaceColor, line, 1, 20)
+            clipToOutline = true
+        }
+        readerPanel = panel
+        columns.addView(panel, LinearLayout.LayoutParams(0, MATCH_PARENT, 1.63f))
+        root.addView(columns, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(points(24), points(12), points(24), points(14))
+        }
+        sourceLabel = label("", 14f, muted, bold = true)
+        detailTitle = label("", 25f, ink, bold = true).apply {
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        info.addView(sourceLabel, block(bottom = 4))
+        info.addView(detailTitle)
+        val masthead = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        cover = ImageView(this).apply {
+            visibility = View.GONE
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "新闻配图"
+        }
+        masthead.addView(cover, LinearLayout.LayoutParams(points(112), points(63)).apply {
+            marginStart = points(16)
+        })
+        masthead.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        panel.addView(masthead)
+        divider(panel, 0)
+
+        val browser = createReader()
+        webView = browser
+        readerStatus = NewsLoadingView(this, surfaceColor)
+        val readerPane = FrameLayout(this).apply {
+            addView(browser, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(readerStatus, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        panel.addView(readerPane, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        showReaderPlaceholder()
+        feedStatus.show("正在加载榜单", loading = true)
+        setContentView(root)
+        root.viewTreeObserver.addOnGlobalFocusChangeListener(updateReaderFocus)
+    }
+
+    private fun renderStoryRows() {
+        snapshotLabel.text = "$snapshotTime  ·  ${stories.size} 条"
+        storyAdapter.notifyDataSetChanged()
+        storyList.scrollToPosition(selected)
+        select(selected)
+    }
+
+    private fun select(index: Int, reopen: Boolean = false) {
+        storyList.findViewHolderForAdapterPosition(selected)?.itemView?.isActivated = false
+        selected = index
+        storyList.findViewHolderForAdapterPosition(index)?.itemView?.isActivated = true
+        val story = stories[index]
+        sourceLabel.text = story.source
+        detailTitle.text = story.title
+        if (story.imageUrl != currentCoverUrl) {
+            currentCoverUrl = story.imageUrl
+            cover.visibility = if (currentCoverUrl == null) View.GONE else View.VISIBLE
+            CardImageLoader.loadCover(cover, currentCoverUrl)
+        }
+        model.openArticle(story.url, reload = reopen)
+    }
+
+    private fun headerButton(text: String, action: () -> Unit) =
+        label(text, 17f, accent, bold = true).apply {
+            id = View.generateViewId()
+            setPadding(points(20), points(10), points(20), points(10))
+            isFocusable = true
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), surface(surfaceColor, accent, 2, 10))
+                addState(intArrayOf(android.R.attr.state_selected), surface(highlight, accent, 1, 10))
+                addState(intArrayOf(), surface(NewsReaderPalette.panel, line, 1, 10))
+            }
+            setOnClickListener { action() }
+        }
+
+    private fun updateSourceGroups(snapshot: List<NewsStory>, oldSource: String?) {
+        val groups = snapshot.sortedByDescending { it.articleLink }.groupBy { it.source }
+        sourceTitles = listOf("全部") + groups.keys
+        sourceGroups = listOf(snapshot) + groups.values
+        selectedSource = sourceTitles.indexOf(oldSource).takeIf { it >= 0 }
+            ?: selectedSource.coerceIn(sourceGroups.indices)
+        sourceTabIds = sourceGroups.map { View.generateViewId() }
+        stories = sourceGroups[selectedSource]
+    }
+
+    private fun selectSource(index: Int) {
+        focusHandler.removeCallbacks(commitSourceFocus)
+        pendingSourcePosition = null
+        if (index !in sourceGroups.indices || index == selectedSource) return
+        clearPendingStory()
+        val previous = selectedSource
+        selectedSource = index
+        selected = 0
+        stories = sourceGroups[index]
+        sourceTabs.findViewHolderForAdapterPosition(previous)?.itemView?.isSelected = false
+        sourceTabs.findViewHolderForAdapterPosition(index)?.itemView?.isSelected = true
+        renderStoryRows()
+    }
+
+    private class StoryHolder(val row: NewsStoryRow) : RecyclerView.ViewHolder(row)
+
+    private inner class StoryAdapter : RecyclerView.Adapter<StoryHolder>() {
+        override fun getItemCount() = stories.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): StoryHolder {
+            val row = NewsStoryRow(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    bottomMargin = points(8)
+                }
+            }
+            val holder = StoryHolder(row)
+            row.setOnFocusChangeListener { _, focused ->
+                val index = holder.bindingAdapterPosition
+                if (focused && index != RecyclerView.NO_POSITION) {
+                    scheduleStory(index)
+                    alignFocusedItem(storyList, row)
+                }
+            }
+            row.setOnClickListener {
+                val index = holder.bindingAdapterPosition
+                if (index != RecyclerView.NO_POSITION) {
+                    clearPendingStory()
+                    val url = stories[index].url
+                    select(index, reopen = model.page.value is NewsPageState.Failed && model.page.value.url == url)
+                    row.requestFocus()
+                }
+            }
+            return holder
+        }
+
+        override fun onBindViewHolder(holder: StoryHolder, position: Int) {
+            holder.row.bind(stories[position])
+            holder.row.isActivated = position == selected
+        }
+    }
+
+    private class SourceTabHolder(val label: TextView) : RecyclerView.ViewHolder(label)
+
+    private inner class SourceTabsAdapter : RecyclerView.Adapter<SourceTabHolder>() {
+        override fun getItemCount(): Int = sourceGroups.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SourceTabHolder {
+            lateinit var holder: SourceTabHolder
+            val button = headerButton("") {
+                val index = holder.bindingAdapterPosition
+                if (index != RecyclerView.NO_POSITION) selectSource(index)
+            }.apply {
+                layoutParams = RecyclerView.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginEnd = points(10)
+                }
+                isFocusableInTouchMode = true
+                setOnFocusChangeListener { _, focused ->
+                    val index = holder.bindingAdapterPosition
+                    if (focused && index != RecyclerView.NO_POSITION) {
+                        scheduleSource(index)
+                        alignFocusedItem(sourceTabs, this)
+                    }
+                }
+            }
+            holder = SourceTabHolder(button)
+            return holder
+        }
+
+        override fun onBindViewHolder(holder: SourceTabHolder, position: Int) {
+            holder.label.apply {
+                id = sourceTabIds[position]
+                text = sourceTitles[position]
+                isSelected = position == selectedSource
+            }
+        }
+    }
+
+    private val videoFocusScript by lazy {
+        assets.open("news-reader-video-focus.js").bufferedReader().use { it.readText() }
+    }
+    private val articlePresentationScript by lazy {
+        assets.open("news-reader-presentation.js").bufferedReader().use { it.readText() }
+    }
+
+    private fun installVideoFocus(browser: WebView, url: String) {
+        if (Uri.parse(url).scheme !in listOf("http", "https")) return
+        browser.evaluateJavascript(videoFocusScript +
+            "\nwindow.todayNewsVideoFocus?.setActive(${browser.hasFocus()});", null)
+    }
+
+    private fun createReader() = WebView(this).apply {
+        id = View.generateViewId()
+        isFocusable = false
+        setBackgroundColor(surfaceColor)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
+        }
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.mediaPlaybackRequiresUserGesture = true
+        settings.textZoom = 100
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                this, articlePresentationScript, setOf("*")
+            )
+        }
+        setOnFocusChangeListener { _, focused ->
+            evaluateJavascript("window.todayNewsVideoFocus?.setActive($focused);", null)
+        }
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.url.scheme !in listOf("https", "http")
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                if (view === webView && readerRequest != null && pendingLoad == null) activeDocument = url
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                if (view !== webView) return
+                installVideoFocus(view, url)
+                revealArticle(view, url)
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (view !== webView) return
+                installVideoFocus(view, url)
+                revealArticle(view, url)
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (view === webView && request.isForMainFrame && request.url.toString() == activeDocument) {
+                    completePage("暂时无法打开此页面")
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, error: WebResourceResponse) {
+                if (view === webView && request.isForMainFrame && request.url.toString() == activeDocument) {
+                    completePage("来源网页暂不可用（HTTP ${error.statusCode}）")
+                }
+            }
+        }
+    }
+
+    private fun revealArticle(browser: WebView, url: String) {
+        val request = readerRequest?.takeIf { activeDocument == url }
+        if (Uri.parse(url).scheme !in listOf("http", "https")) {
+            if (request != null) completePage()
+            return
+        }
+        browser.evaluateJavascript(articlePresentationScript) { installed ->
+            if (installed != "true" || request == null || browser !== webView ||
+                readerRequest !== request || activeDocument != url) {
+                return@evaluateJavascript
+            }
+            browser.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    if (browser === webView && readerRequest === request && activeDocument == url) completePage()
+                }
+            })
+        }
+    }
+
+    private fun showReaderPlaceholder() {
+        sourceLabel.text = ""
+        detailTitle.text = ""
+        if (currentCoverUrl != null) CardImageLoader.clear(cover)
+        cover.visibility = View.GONE
+        currentCoverUrl = null
+        webView?.isFocusable = false
+        readerStatus.show("", loading = false)
+    }
+
+    private fun renderPage(state: NewsPageState) {
+        val browser = webView ?: return
+        when (state) {
+            NewsPageState.Idle -> showReaderPlaceholder()
+            is NewsPageState.Loading -> {
+                if (readerRequest == state) return
+                cancelPageLoad(browser)
+                readerRequest = state
+                browser.isFocusableInTouchMode = true
+                if (readerStatus.hasFocus()) browser.requestFocus()
+                readerStatus.show("正在加载网页", loading = true)
+                val load = Runnable {
+                    pendingLoad = null
+                    activeDocument = state.url
+                    val timeout = Runnable { completePage("来源网页加载超时") }
+                    loadTimeout = timeout
+                    browser.postDelayed(timeout, 14_000L)
+                    browser.loadUrl(state.url)
+                }
+                pendingLoad = load
+                browser.postDelayed(load, 270L)
+            }
+            is NewsPageState.Ready -> readerStatus.visibility = View.GONE
+            is NewsPageState.Failed -> {
+                readerStatus.show("${state.message} · 按确定重试", loading = false) {
+                    model.openArticle(state.url, reload = true)
+                }
+                if (browser.hasFocus()) readerStatus.requestFocus()
+            }
+        }
+    }
+
+    private fun completePage(error: String? = null) {
+        val request = readerRequest ?: return
+        readerRequest = null
+        activeDocument = null
+        val browser = webView ?: return
+        loadTimeout?.let(browser::removeCallbacks)
+        loadTimeout = null
+        if (error != null) browser.stopLoading()
+        model.finishArticle(request, error)
+    }
+
+    private fun cancelPageLoad(browser: WebView) {
+        pendingLoad?.let(browser::removeCallbacks)
+        loadTimeout?.let(browser::removeCallbacks)
+        pendingLoad = null
+        loadTimeout = null
+        readerRequest = null
+        activeDocument = null
+        browser.stopLoading()
+    }
+
+    private fun releaseReader() {
+        webView?.let { browser ->
+            cancelPageLoad(browser)
+            (browser.parent as? ViewGroup)?.removeView(browser)
+            browser.destroy()
+        }
+        webView = null
+    }
+
+    override fun onDestroy() {
+        if (::root.isInitialized && root.viewTreeObserver.isAlive) {
+            root.viewTreeObserver.removeOnGlobalFocusChangeListener(updateReaderFocus)
+        }
+        clearPendingFocus()
+        releaseReader()
+        super.onDestroy()
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean = false) =
+        newsReaderLabel(value, size, color, bold)
+
+    private fun block(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+        topMargin = points(top)
+        bottomMargin = points(bottom)
+    }
+
+    private fun divider(parent: LinearLayout, top: Int) {
+        parent.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(MATCH_PARENT, points(1)).apply {
+            topMargin = points(top)
+        })
+    }
+
+    private fun surface(fill: Int, border: Int, stroke: Int, radius: Int) = GradientDrawable().apply {
+        setColor(fill)
+        setStroke(points(stroke), border)
+        cornerRadius = points(radius).toFloat()
+    }
+
+    private fun points(value: Int) = resources.designPoints(value.toFloat())
+}

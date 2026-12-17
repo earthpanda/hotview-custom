@@ -9,4 +9,10 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+    <style name="Theme.HotView.News" parent="Theme.HotView">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowBackground">#1A1819</item>
+        <item name="android:colorAccent">#E6767E</item>
+    </style>
 </resources>
