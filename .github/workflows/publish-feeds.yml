@@ -25,10 +25,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/configure-pages@v5
-      - run: python scripts/publish_feeds.py site
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Publish today's newest items
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: python scripts/publish_feeds.py site --previous-url "${PAGES_BASE_URL%/}/latest.json"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
+          retention-days: 1
       - id: deployment
         uses: actions/deploy-pages@v4

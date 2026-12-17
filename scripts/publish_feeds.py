@@ -5,9 +5,12 @@ from html import escape, unescape
 import json
 from pathlib import Path
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
+
+from retain_feeds import retain_daily
 
 
 HOTLISTS = {
@@ -54,7 +57,7 @@ def rss(url):
     return 'success', None, items
 
 
-def collect():
+def collect(allow_empty=False):
     sources = []
     jobs = [(source, name, 'hotlist', source) for source, name in HOTLISTS.items()]
     jobs.extend((source, name, 'rss', url) for source, (name, url) in FEEDS.items())
@@ -70,7 +73,7 @@ def collect():
         print(f'{source}: {status}, {len(items)} items', flush=True)
         sources.append({'id': source, 'name': name, 'type': kind, 'status': status,
                         'updatedTime': updated, 'items': items})
-    if not any(source['items'] for source in sources):
+    if not allow_empty and not any(source['items'] for source in sources):
         raise RuntimeError('No feed items collected. Keep the previous deployment.')
     return {'schemaVersion': 1, 'generatedAt': datetime.now(timezone.utc).isoformat(), 'sources': sources}
 
@@ -84,16 +87,33 @@ def render_page(snapshot):
                         f'<p>{source["status"]} · {len(source["items"])}</p><ol>{links}</ol></section>')
     return ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            '<title>热榜视界</title><h1>热榜视界</h1>'
+            '<title>今日热搜</title><h1>今日热搜</h1>'
             f'<p>{snapshot["generatedAt"]} · <a href="latest.json">JSON</a></p>'
             f'{"".join(sections)}</html>')
+
+
+def read_previous(url):
+    try:
+        snapshot = json.loads(fetch(url, 'application/json'))
+    except HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    if snapshot.get('schemaVersion') != 1 or not isinstance(snapshot.get('sources'), list):
+        raise ValueError('Unsupported previous snapshot')
+    return snapshot
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('output', type=Path)
-    output = parser.parse_args().output
-    snapshot = collect()
+    parser.add_argument('--input', type=Path, help='Read a JSON snapshot without fetching feed sources')
+    parser.add_argument('--previous-url', help='Read the last published snapshot before merging')
+    args = parser.parse_args()
+    output = args.output
+    previous = read_previous(args.previous_url) if args.previous_url else None
+    current = json.loads(args.input.read_text(encoding='utf-8')) if args.input else collect(previous is not None)
+    snapshot = retain_daily(current, previous)
     output.mkdir(parents=True, exist_ok=True)
     for name, content in (
         ('latest.json', json.dumps(snapshot, ensure_ascii=False, separators=(',', ':'))),
