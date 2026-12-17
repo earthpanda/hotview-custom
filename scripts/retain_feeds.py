@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 SITE_ZONE = 'Asia/Shanghai'
 MAX_ITEMS = 500
+CLIENT_ITEM_FIELDS = ('title', 'url', 'rank', 'publishedAt', 'firstSeenAt', 'imageUrl')
 
 
 def parse_time(value):
@@ -75,3 +76,17 @@ def merge_source(candidates, source, generated, today, site_zone):
                 seen, row = prior[1], prior[3]
         item = {**row, 'firstSeenAt': first.isoformat(), 'lastSeenAt': seen.isoformat()}
         candidates[key] = (first, seen, source['id'], item)
+
+
+def build_client_feed(snapshot):
+    return {
+        'schemaVersion': snapshot['schemaVersion'],
+        'generatedAt': snapshot['generatedAt'],
+        'retention': snapshot['retention'],
+        'sources': [
+            {'id': source['id'], 'name': source['name'],
+             'items': [{field: row[field] for field in CLIENT_ITEM_FIELDS if field in row}
+                       for row in source['items']]}
+            for source in snapshot['sources']
+        ],
+    }

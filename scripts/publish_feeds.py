@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
-from retain_feeds import retain_daily
+from retain_feeds import build_client_feed, retain_daily
 
 
 HOTLISTS = {
@@ -117,6 +117,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     for name, content in (
         ('latest.json', json.dumps(snapshot, ensure_ascii=False, separators=(',', ':'))),
+        ('client.json', json.dumps(build_client_feed(snapshot), ensure_ascii=False, separators=(',', ':'))),
         ('index.html', render_page(snapshot)),
     ):
         body = content.encode('utf-8')
