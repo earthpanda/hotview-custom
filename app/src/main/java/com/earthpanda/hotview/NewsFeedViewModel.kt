@@ -28,9 +28,20 @@ import java.time.format.DateTimeParseException
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
+internal val newsSourceOrder = listOf(
+    "ifeng",
+    "zhihu",
+    "baidu",
+    "toutiao",
+    "tieba",
+    "wallstreetcn-hot",
+    "cls-hot",
+    "thepaper",
+)
+
 internal data class NewsStory(
+    val sourceId: String,
     val source: String,
-    val articleLink: Boolean,
     val title: String,
     val url: String,
     val sortTime: Instant,
@@ -103,8 +114,6 @@ private const val FEED_URL = "https://earthpanda.github.io/hotview-custom/client
 
 private class NewsFeedRepository(file: File) {
     private val cache = AtomicFile(file)
-    private val articleSources = setOf("thepaper", "wallstreetcn-hot", "cls-hot", "ifeng")
-    private val omittedSources = setOf("weibo", "douyin", "bilibili-hot-search")
     private val rejectedArticleHost = "governor.mo.gov"
 
     data class Cached(
@@ -175,7 +184,7 @@ private class NewsFeedRepository(file: File) {
             for (sourceIndex in 0 until sources.length()) {
                 val source = sources.getJSONObject(sourceIndex)
                 val id = source.getString("id")
-                if (id in omittedSources) continue
+                if (id !in newsSourceOrder) continue
                 val name = source.getString("name")
                 val items = source.getJSONArray("items")
                 for (itemIndex in 0 until items.length()) {
@@ -186,8 +195,8 @@ private class NewsFeedRepository(file: File) {
                     val sourceTime = source.optLong("updatedTime")
                         .takeIf { it > 0 }?.let(Instant::ofEpochMilli) ?: generated
                     add(NewsStory(
+                        sourceId = id,
                         source = name,
-                        articleLink = id in articleSources,
                         title = item.getString("title"),
                         url = url,
                         sortTime = parseSortTime(item.optString("firstSeenAt"), publishedAt) ?: sourceTime,

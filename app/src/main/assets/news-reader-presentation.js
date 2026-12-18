@@ -2,10 +2,20 @@
     if (window !== window.top || !['http:', 'https:'].includes(location.protocol)) return false;
     if (window.todayNewsPresentation) return window.todayNewsPresentation();
     const { hostname, pathname } = location;
-    let rules = '';
-
-    if (['www.thepaper.cn', 'm.thepaper.cn'].includes(hostname) && pathname.startsWith('/newsDetail_forward_')) {
-        rules = `
+    const dismissedZhihuPrompts = new WeakSet();
+    const clsArticleCss = '.download-live-box, .scroll-share-box { display: none !important; }';
+    const ifengArticleCss = `
+        header[class^="index_header_"],
+        div[style*="position: fixed"]:has(> div[c] > iframe):has(> img[src$="/close.png"]) {
+            display: none !important;
+        }
+        header[class^="index_header_"] + div[class^="index_main_"] { padding-top: 0 !important; }
+    `;
+    const sourceRules = [
+        {
+            hosts: ['www.thepaper.cn', 'm.thepaper.cn'],
+            path: /^\/newsDetail_forward_/,
+            css: `
             #wap_header, #goTop, [class^="footer_banner__"], [class*=" footer_banner__"],
             main [class^="topPicBox__"]:empty { display: none !important; }
             #commonContainer, .commonContainer { padding-top: 0 !important; }
@@ -16,39 +26,109 @@
                 font-size: 23px !important; line-height: 1.6 !important;
             }
             main [class^="cententWrap__"] p span { font-size: inherit !important; }
-        `;
-    } else if (hostname === 'wallstreetcn.com' && pathname.startsWith('/articles/')) {
-        rules = `
+            `,
+        },
+        {
+            hosts: ['wallstreetcn.com'],
+            path: /^\/articles\//,
+            css: `
             nav.sticky[class~="top-0"], a.fixed[class~="bottom-[0]"] { display: none !important; }
-        `;
-    } else if ((hostname === 'www.cls.cn' && pathname.startsWith('/detail/')) ||
-        (hostname === 'api3.cls.cn' && pathname.startsWith('/share/article/'))) {
-        rules = '.download-live-box { display: none !important; }';
-    } else if (hostname === 'original.ifeng.com' && pathname.startsWith('/c/')) {
-        rules = `
-            header[class^="index_header_"], section[class^="index_bottom_box_"][aria-label="相关阅读"],
-            div[style*="position: fixed"]:has(> div[c] > iframe):has(> img[src$="/close.png"]) {
-                display: none !important;
-            }
-            header[class^="index_header_"] + div[class^="index_main_"] { padding-top: 0 !important; }
-        `;
-    } else if (hostname === 'v.ifeng.com' && pathname.startsWith('/c/')) {
-        rules = `
+            `,
+        },
+        {
+            hosts: ['www.cls.cn'],
+            path: /^\/detail\//,
+            css: clsArticleCss,
+        },
+        {
+            hosts: ['api3.cls.cn'],
+            path: /^\/share\/article\//,
+            css: clsArticleCss,
+        },
+        {
+            hosts: ['news.ifeng.com'],
+            path: /^\/c\//,
+            css: ifengArticleCss,
+        },
+        {
+            hosts: ['original.ifeng.com'],
+            path: /^\/c\//,
+            css: `${ifengArticleCss}
+            section[class^="index_bottom_box_"][aria-label="相关阅读"] { display: none !important; }
+            `,
+        },
+        {
+            hosts: ['v.ifeng.com'],
+            path: /^\/c\//,
+            css: `
             header[class^="index_header_"], header[class^="index_headerOut_"] { display: none !important; }
-        `;
-    }
+            `,
+        },
+        {
+            hosts: ['tieba.baidu.com'],
+            path: /^\/hottopic\/browse\/hottopic$/,
+            css: `
+            .page-content > .wise-navigation, .page-content > .wise-swan-publish,
+            .na-topic-detail .title-guide > .guide-btn { display: none !important; }
+            .page-content > .na-topic-detail { padding-top: 16px !important; }
+            `,
+        },
+        {
+            hosts: ['www.baidu.com', 'm.baidu.com'],
+            path: /^\/s$/,
+            css: '#page-hd.se-page-hd { display: none !important; }',
+        },
+        {
+            hosts: ['mbd.baidu.com'],
+            path: /^\/newspage\/data\/videoshare$/,
+            css: '.drag-wrap.drag-bottom { display: none !important; }',
+        },
+        {
+            hosts: ['www.zhihu.com'],
+            path: /^\/question\//,
+            css: `
+            header.AppHeader, .QuestionHeader-profile, .QuestionHeader-tags, .Question-sideColumn .AppBanner,
+            body > div > div > div.css-i9srcr, body > div > div > div.css-woosw9,
+            main.App-main .Card:has(> .Pc-card > .Banner-link .Banner-adTag-new),
+            main.App-main .Pc-card:has(> .Banner-link .Banner-adTag-new),
+            .QuestionHeader > .QuestionHeader-content > .QuestionHeader-side:has(.QuestionHeader-follow-status),
+            div:has(> header.AppHeader) + div:empty:has(+ main.App-main) { display: none !important; }
+            .QuestionHeader .QuestionHeader-title { margin-top: 0 !important; }
+            body:has(.QuestionHeader, .AnswerItem) .Modal-wrapper:has(.signFlowModal button.Modal-closeButton) {
+                opacity: 0 !important; pointer-events: none !important;
+            }
+            `,
+            dismissPrompts() {
+                if (!document.querySelector('.QuestionHeader, .AnswerItem')) return;
+                for (const prompt of document.querySelectorAll('.Modal.signFlowModal')) {
+                    const close = prompt.querySelector('button.Modal-closeButton');
+                    if (!close?.getClientRects().length || dismissedZhihuPrompts.has(prompt)) continue;
+                    dismissedZhihuPrompts.add(prompt);
+                    close.click();
+                }
+            },
+            isPromotion(element, text) {
+                return !element.closest('main') &&
+                    /^(?:登录知乎，您可以享受以下权益|登录即可查看\s*超\s*\d+\s*亿)/.test(text.trim());
+            },
+        },
+    ];
+    const source = sourceRules.find(({ hosts, path }) => hosts.includes(hostname) && path.test(pathname));
 
-    const floatingLabels = /(?:打开\s*(?:APP|客户端)|下载\s*(?:APP|客户端)|在\s*APP\s*内|到\s*APP\s*内|回到顶部|返回顶部|相关阅读|热门推荐|推广|广告)/i;
+    const floatingLabels = /(?:(?:打开|下载)\s*(?:[\u3400-\u9fff]{0,8}\s*)?(?:APP|客户端)|(?:在|到)\s*APP\s*内|APP\s*内\s*查看|回到顶部|返回顶部|相关阅读|热门推荐|推广|广告)/i;
     const standaloneChrome = /(?:back.?top|go.?top|app.?banner|app.?download|download.?bar|open.?app|ad.?banner)/i;
     const otherFloatingNames = /(?:float|popup|bottom.?banner|recommend.*(?:bar|banner))/i;
     const floatingCandidates = '[class], [id], [style], [aria-label], [title]';
     const hiddenAttribute = 'data-today-news-floating';
+    const changedFloatingElements = new Set();
+    const addedFloatingRoots = new Set();
     let scheduledCheck = 0;
 
-    function hideFloatingChrome() {
+    function hideFloatingChrome(candidates) {
         if (!document.body) return;
-        for (const element of document.body.querySelectorAll(floatingCandidates)) {
-            if (!(element instanceof HTMLElement) || element.hasAttribute(hiddenAttribute)) continue;
+        source?.dismissPrompts?.();
+        for (const element of candidates ?? document.body.querySelectorAll(floatingCandidates)) {
+            if (!(element instanceof HTMLElement) || !element.isConnected || element.hasAttribute(hiddenAttribute)) continue;
             const name = `${element.id} ${element.className}`;
             const label = `${element.getAttribute('aria-label') || ''} ${element.getAttribute('title') || ''}`;
             const standalone = standaloneChrome.test(name);
@@ -60,7 +140,7 @@
             const { height, width } = element.getBoundingClientRect();
             if (width < 20 || height < 18 || height > innerHeight * 0.45 || width > innerWidth * 1.05) continue;
             const text = `${label} ${element.textContent.trim().slice(0, 180)}`;
-            if (floatingLabels.test(text) || standalone) {
+            if (floatingLabels.test(text) || standalone || source?.isPromotion?.(element, text)) {
                 element.setAttribute(hiddenAttribute, '');
             }
         }
@@ -70,7 +150,17 @@
         if (scheduledCheck) return;
         scheduledCheck = setTimeout(() => {
             scheduledCheck = 0;
-            hideFloatingChrome();
+            for (const root of addedFloatingRoots) {
+                if (!root.isConnected) continue;
+                let parent = root.parentElement;
+                while (parent && !addedFloatingRoots.has(parent)) parent = parent.parentElement;
+                if (parent) continue;
+                for (const descendant of root.querySelectorAll(floatingCandidates)) changedFloatingElements.add(descendant);
+            }
+            addedFloatingRoots.clear();
+            const candidates = [...changedFloatingElements];
+            changedFloatingElements.clear();
+            hideFloatingChrome(candidates);
         }, 100);
     }
 
@@ -80,7 +170,7 @@
 
         const style = document.createElement('style');
         style.id = 'news-reading-style';
-        style.textContent = `[${hiddenAttribute}] { display: none !important; }\n${rules}`;
+        style.textContent = `[${hiddenAttribute}] { display: none !important; }\n${source?.css ?? ''}`;
         document.documentElement.appendChild(style);
         return true;
     }
@@ -103,7 +193,24 @@
             preparePresentation();
         }, { once: true });
     }
-    const floatingObserver = new MutationObserver(scheduleFloatingCheck);
+    const floatingObserver = new MutationObserver(records => {
+        const changes = records.filter(({ target }) => target.id !== 'today-news-video-outline');
+        if (!changes.length) return;
+        for (const { target, addedNodes, type } of changes) {
+            let element = target instanceof Element ? target : target.parentElement;
+            while (element && element !== document.body && element !== document.documentElement) {
+                changedFloatingElements.add(element);
+                if (type === 'attributes') break;
+                element = element.parentElement;
+            }
+            for (const node of addedNodes) {
+                if (!(node instanceof Element) || !node.isConnected || node.id === 'today-news-video-outline') continue;
+                changedFloatingElements.add(node);
+                addedFloatingRoots.add(node);
+            }
+        }
+        scheduleFloatingCheck();
+    });
     floatingObserver.observe(document, { subtree: true, childList: true, characterData: true,
         attributes: true, attributeFilter: ['class', 'style', 'aria-label', 'title'] });
     return installed;
