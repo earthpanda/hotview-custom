@@ -8,20 +8,19 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
-from xml.etree import ElementTree
 
 from retain_feeds import build_client_feed, retain_daily
 
 
 HOTLISTS = {
-    'toutiao': '今日头条', 'baidu': '百度热搜', 'wallstreetcn-hot': '华尔街见闻',
-    'thepaper': '澎湃新闻', 'bilibili-hot-search': '哔哩哔哩热搜',
-    'cls-hot': '财联社热门', 'ifeng': '凤凰网', 'tieba': '贴吧',
-    'weibo': '微博', 'douyin': '抖音', 'zhihu': '知乎',
-}
-FEEDS = {
-    'hacker-news': ('Hacker News', 'https://hnrss.org/frontpage'),
-    'yahoo-finance': ('Yahoo Finance', 'https://finance.yahoo.com/news/rssindex'),
+    'ifeng': '凤凰网',
+    'wallstreetcn-hot': '华尔街见闻',
+    'cls-hot': '财联社热门',
+    'thepaper': '澎湃新闻',
+    'zhihu': '知乎',
+    'baidu': '百度热搜',
+    'toutiao': '今日头条',
+    'tieba': '贴吧',
 }
 
 
@@ -48,34 +47,24 @@ def hotlist(source):
     return data['status'], data.get('updatedTime'), items
 
 
-def rss(url):
-    root = ElementTree.fromstring(fetch(url, 'application/rss+xml, application/xml'))
-    if root.tag != 'rss':
-        raise ValueError('Expected an RSS feed')
-    items = [item(row.findtext('title'), row.findtext('link'), publishedAt=row.findtext('pubDate'))
-             for row in root.findall('./channel/item')]
-    return 'success', None, items
-
-
 def collect(allow_empty=False):
     sources = []
-    jobs = [(source, name, 'hotlist', source) for source, name in HOTLISTS.items()]
-    jobs.extend((source, name, 'rss', url) for source, (name, url) in FEEDS.items())
-    for index, (source, name, kind, address) in enumerate(jobs):
+    for index, (source, name) in enumerate(HOTLISTS.items()):
         if index:
             time.sleep(2)
         try:
-            status, updated, rows = hotlist(address) if kind == 'hotlist' else rss(address)
+            status, updated, rows = hotlist(source)
             items = [row for row in rows if row is not None]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, ElementTree.ParseError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             print(f'{source}: {error}', flush=True)
             status, updated, items = 'failed', None, []
         print(f'{source}: {status}, {len(items)} items', flush=True)
-        sources.append({'id': source, 'name': name, 'type': kind, 'status': status,
+        sources.append({'id': source, 'name': name, 'type': 'hotlist', 'status': status,
                         'updatedTime': updated, 'items': items})
     if not allow_empty and not any(source['items'] for source in sources):
         raise RuntimeError('No feed items collected. Keep the previous deployment.')
-    return {'schemaVersion': 1, 'generatedAt': datetime.now(timezone.utc).isoformat(), 'sources': sources}
+    return {'schemaVersion': 1, 'generatedAt': datetime.now(timezone.utc).isoformat(),
+            'sources': sources}
 
 
 def render_page(snapshot):
@@ -113,6 +102,7 @@ def main():
     output = args.output
     previous = read_previous(args.previous_url) if args.previous_url else None
     current = json.loads(args.input.read_text(encoding='utf-8')) if args.input else collect(previous is not None)
+    current['sources'] = [source for source in current['sources'] if source['id'] in HOTLISTS]
     snapshot = retain_daily(current, previous)
     output.mkdir(parents=True, exist_ok=True)
     for name, content in (
