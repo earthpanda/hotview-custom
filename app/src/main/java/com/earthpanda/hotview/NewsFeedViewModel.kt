@@ -65,7 +65,7 @@ internal sealed interface NewsPageState {
 }
 
 internal class NewsFeedViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = NewsFeedRepository(File(application.filesDir, "today-news.json"))
+    private val repository = (application as HotViewApplication).newsFeedRepository
     private val mutableState = MutableStateFlow<NewsFeedState>(NewsFeedState.Loading)
     val state = mutableState.asStateFlow()
     private val mutablePage = MutableStateFlow<NewsPageState>(NewsPageState.Idle)
@@ -82,7 +82,7 @@ internal class NewsFeedViewModel(application: Application) : AndroidViewModel(ap
             val cached = withContext(Dispatchers.IO) { repository.cachedToday() }
             if (cached != null) {
                 mutableState.value = cached.state
-                if (!force && System.currentTimeMillis() < cached.checkedAt + REFRESH_INTERVAL) return@launch
+                if (!force && System.currentTimeMillis() < cached.checkedAt + NEWS_REFRESH_INTERVAL) return@launch
             } else {
                 mutableState.value = NewsFeedState.Loading
             }
@@ -109,11 +109,12 @@ internal class NewsFeedViewModel(application: Application) : AndroidViewModel(ap
 }
 
 private val NEWS_ZONE = ZoneId.of("Asia/Shanghai")
-private val REFRESH_INTERVAL = TimeUnit.HOURS.toMillis(1)
+internal val NEWS_REFRESH_INTERVAL = TimeUnit.HOURS.toMillis(1)
 private const val FEED_URL = "https://earthpanda.github.io/hotview-custom/client.json"
 
-private class NewsFeedRepository(file: File) {
+internal class NewsFeedRepository(file: File) {
     private val cache = AtomicFile(file)
+    private val refreshLock = Any()
     private val rejectedArticleHost = "governor.mo.gov"
 
     data class Cached(
@@ -123,6 +124,7 @@ private class NewsFeedRepository(file: File) {
         val etag: String?,
     )
 
+    @Synchronized
     fun cachedToday(): Cached? = decodeSafely {
         val wrapper = JSONObject(cache.readFully().toString(Charsets.UTF_8))
         val payload = wrapper.getJSONObject("feed")
@@ -130,38 +132,45 @@ private class NewsFeedRepository(file: File) {
         Cached(payload, state, wrapper.getLong("checkedAt"), wrapper.optString("etag").ifEmpty { null })
     }
 
-    fun refresh(previous: Cached?): NewsFeedState.Ready? = decodeSafely {
-        val connection = URL(FEED_URL).openConnection(Proxy.NO_PROXY) as HttpURLConnection
-        val checkedAt = System.currentTimeMillis()
-        try {
-            connection.connectTimeout = 8_000
-            connection.readTimeout = 10_000
-            connection.setRequestProperty("Accept", "application/json")
-            previous?.etag?.let { connection.setRequestProperty("If-None-Match", it) }
-            val status = connection.responseCode
-            val cached = when (status) {
-                HttpURLConnection.HTTP_NOT_MODIFIED -> previous?.copy(checkedAt = checkedAt)
-                HttpURLConnection.HTTP_OK -> {
-                    val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
-                    decode(payload)?.let { Cached(payload, it, checkedAt, connection.getHeaderField("ETag")) }
-                }
-                else -> {
-                    Log.w("NewsFeed", "Pages request returned HTTP $status")
-                    null
-                }
-            } ?: return@decodeSafely null
-            if (!cached.state.isToday()) return@decodeSafely null
+    fun refresh(previous: Cached?): NewsFeedState.Ready? = synchronized(refreshLock) {
+        val current = cachedToday()
+        if (current != null && (previous == null || current.checkedAt > previous.checkedAt)) {
+            return@synchronized current.state
+        }
+        decodeSafely {
+            val connection = URL(FEED_URL).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            val checkedAt = System.currentTimeMillis()
             try {
-                save(cached)
-            } catch (_: IOException) {
-                // Reading stays available if local storage is full or unavailable.
+                connection.connectTimeout = 8_000
+                connection.readTimeout = 10_000
+                connection.setRequestProperty("Accept", "application/json")
+                previous?.etag?.let { connection.setRequestProperty("If-None-Match", it) }
+                val status = connection.responseCode
+                val cached = when (status) {
+                    HttpURLConnection.HTTP_NOT_MODIFIED -> previous?.copy(checkedAt = checkedAt)
+                    HttpURLConnection.HTTP_OK -> {
+                        val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+                        decode(payload)?.let { Cached(payload, it, checkedAt, connection.getHeaderField("ETag")) }
+                    }
+                    else -> {
+                        Log.w("NewsFeed", "Pages request returned HTTP $status")
+                        null
+                    }
+                } ?: return@decodeSafely null
+                if (!cached.state.isToday()) return@decodeSafely null
+                try {
+                    save(cached)
+                } catch (_: IOException) {
+                    // Reading stays available if local storage is full or unavailable.
+                }
+                cached.state
+            } finally {
+                connection.disconnect()
             }
-            cached.state
-        } finally {
-            connection.disconnect()
         }
     }
 
+    @Synchronized
     private fun save(cached: Cached) {
         val wrapper = JSONObject().put("feed", cached.payload)
             .put("checkedAt", cached.checkedAt).put("etag", cached.etag)

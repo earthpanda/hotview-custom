@@ -8,7 +8,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.roundToInt
 
-/** Maps 1920 design points to the current screen width, as PlayTV does for TV pages. */
+/** Maps 1920 design points to the current screen width. */
 open class DesignPointsActivity : ComponentActivity() {
     override fun getResources(): Resources = super.getResources().also { resources ->
         val metrics = resources.displayMetrics

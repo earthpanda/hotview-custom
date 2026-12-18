@@ -26,19 +26,14 @@
         android:usesCleartextTraffic="false">
 
         <activity
-            android:name=".LanternActivity"
-            android:exported="true"
-            android:screenOrientation="landscape"
-            android:theme="@style/Theme.HotView">
-            <meta-data android:name="com.gentv.tv.home.PROTOCOL_MAJOR" android:value="1" />
-            <meta-data android:name="com.gentv.tv.home.CONTENT_SERVICE" android:value="com.earthpanda.hotview.HotViewHomeContentService" />
-        </activity>
-
-        <activity
             android:name=".NewsReaderActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.HotView.News">
+            <meta-data android:name="com.gentv.tv.home.PROTOCOL_MAJOR" android:value="1" />
+            <meta-data android:name="com.gentv.tv.home.CONTENT_SERVICE" android:value="com.earthpanda.hotview.NewsHomeContentService" />
+            <meta-data android:name="com.gentv.tv.home.DEFAULT_GRID" android:resource="@xml/news_home_default_grid" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -46,7 +41,7 @@
             </intent-filter>
         </activity>
 
-        <service android:name=".HotViewHomeContentService" android:exported="true">
+        <service android:name=".NewsHomeContentService" android:exported="true">
             <intent-filter>
                 <action android:name="com.gentv.tv.home.BIND_CONTENT" />
             </intent-filter>
@@ -57,12 +52,6 @@
             android:authorities="${applicationId}.homecontent"
             android:exported="true" />
 
-        <activity android:name=".TvPlayerActivity" android:exported="false" android:screenOrientation="landscape" />
-        <activity android:name=".SeriesDetailActivity" android:exported="false" android:screenOrientation="landscape" />
-        <activity android:name=".AuthorActivity" android:exported="false" android:screenOrientation="landscape" />
-        <activity android:name=".SearchActivity" android:enabled="@bool/lantern_search_enabled"
-            android:exported="false" android:screenOrientation="landscape"
-            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
     </application>
 
 </manifest>

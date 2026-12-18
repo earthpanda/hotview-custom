@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<grid title="@string/app_name">
+    <item id="baidu" title="百度热搜" image="@drawable/news_home_baidu" actionId="source:baidu" />
+    <item id="zhihu" title="知乎" image="@drawable/news_home_zhihu" actionId="source:zhihu" showCaption="true" />
+    <item id="toutiao" title="今日头条" image="@drawable/news_home_toutiao" actionId="source:toutiao" showCaption="true" />
+    <item id="ifeng-1" title="凤凰网" group="凤凰网" image="@drawable/news_home_ifeng" actionId="source:ifeng" imageAsBackground="true" />
+    <item id="ifeng-2" title="凤凰网" group="凤凰网" image="@drawable/news_home_ifeng" actionId="source:ifeng" imageAsBackground="true" />
+    <item id="ifeng-3" title="凤凰网" group="凤凰网" image="@drawable/news_home_ifeng" actionId="source:ifeng" imageAsBackground="true" />
+    <item id="thepaper-1" title="澎湃新闻" group="澎湃新闻" image="@drawable/news_home_thepaper" actionId="source:thepaper" imageAsBackground="true" />
+    <item id="thepaper-2" title="澎湃新闻" group="澎湃新闻" image="@drawable/news_home_thepaper" actionId="source:thepaper" imageAsBackground="true" />
+    <item id="thepaper-3" title="澎湃新闻" group="澎湃新闻" image="@drawable/news_home_thepaper" actionId="source:thepaper" imageAsBackground="true" />
+</grid>

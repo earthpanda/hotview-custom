@@ -3,6 +3,30 @@
     if (window.todayNewsPresentation) return window.todayNewsPresentation();
     const { hostname, pathname } = location;
     const dismissedZhihuPrompts = new WeakSet();
+    const userZhihuLoginAttribute = 'data-today-news-user-login';
+    let userZhihuLogin = false;
+    let sawUserZhihuLogin = false;
+    let userZhihuLoginTimer = 0;
+
+    function clearUserZhihuLogin() {
+        userZhihuLogin = false;
+        sawUserZhihuLogin = false;
+        clearTimeout(userZhihuLoginTimer);
+        document.documentElement.removeAttribute(userZhihuLoginAttribute);
+    }
+
+    function allowUserZhihuLogin() {
+        userZhihuLogin = true;
+        sawUserZhihuLogin = false;
+        const viewport = window.visualViewport;
+        document.documentElement.style.setProperty('--today-news-viewport-width', `${viewport?.width ?? innerWidth}px`);
+        document.documentElement.style.setProperty('--today-news-viewport-height', `${viewport?.height ?? innerHeight}px`);
+        document.documentElement.setAttribute(userZhihuLoginAttribute, '');
+        clearTimeout(userZhihuLoginTimer);
+        userZhihuLoginTimer = setTimeout(() => {
+            if (!sawUserZhihuLogin) clearUserZhihuLogin();
+        }, 10000);
+    }
     const clsArticleCss = '.download-live-box, .scroll-share-box { display: none !important; }';
     const ifengArticleCss = `
         header[class^="index_header_"],
@@ -87,20 +111,32 @@
             hosts: ['www.zhihu.com'],
             path: /^\/question\//,
             css: `
-            header.AppHeader, .QuestionHeader-profile, .QuestionHeader-tags, .Question-sideColumn .AppBanner,
+            header.AppHeader, #root > div > .LoadingBar,
+            .QuestionHeader-profile, .QuestionHeader-tags, .Question-sideColumn .AppBanner,
             body > div > div > div.css-i9srcr, body > div > div > div.css-woosw9,
             main.App-main .Card:has(> .Pc-card > .Banner-link .Banner-adTag-new),
             main.App-main .Pc-card:has(> .Banner-link .Banner-adTag-new),
             .QuestionHeader > .QuestionHeader-content > .QuestionHeader-side:has(.QuestionHeader-follow-status),
             div:has(> header.AppHeader) + div:empty:has(+ main.App-main) { display: none !important; }
             .QuestionHeader .QuestionHeader-title { margin-top: 0 !important; }
-            body:has(.QuestionHeader, .AnswerItem) .Modal-wrapper:has(.signFlowModal button.Modal-closeButton) {
+            html:not([data-today-news-user-login]) body:has(.QuestionHeader, .AnswerItem)
+                .Modal-wrapper:has(.signFlowModal button.Modal-closeButton) {
                 opacity: 0 !important; pointer-events: none !important;
+            }
+            html[data-today-news-user-login] .Modal-wrapper:has(.signFlowModal) {
+                width: var(--today-news-viewport-width, 100vw) !important;
+                height: var(--today-news-viewport-height, 100vh) !important;
             }
             `,
             dismissPrompts() {
                 if (!document.querySelector('.QuestionHeader, .AnswerItem')) return;
-                for (const prompt of document.querySelectorAll('.Modal.signFlowModal')) {
+                const prompts = document.querySelectorAll('.Modal.signFlowModal');
+                if (userZhihuLogin) {
+                    if (prompts.length) sawUserZhihuLogin = true;
+                    else if (sawUserZhihuLogin) clearUserZhihuLogin();
+                    return;
+                }
+                for (const prompt of prompts) {
                     const close = prompt.querySelector('button.Modal-closeButton');
                     if (!close?.getClientRects().length || dismissedZhihuPrompts.has(prompt)) continue;
                     dismissedZhihuPrompts.add(prompt);
@@ -182,6 +218,9 @@
     }
 
     window.todayNewsPresentation = preparePresentation;
+    if (hostname === 'www.zhihu.com' && /^\/question\//.test(pathname)) {
+        window.todayNewsAllowZhihuLogin = allowUserZhihuLogin;
+    }
     const installed = preparePresentation();
     if (!installed) {
         const observer = new MutationObserver(() => {

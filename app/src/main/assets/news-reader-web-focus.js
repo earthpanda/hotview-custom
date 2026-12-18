@@ -14,6 +14,7 @@
     const ifengExpand = 'article > div[class^="index_tip_"]';
     const remainingAnswers = '#QuestionAnswers-answers > .Card.ViewAll';
     const zhihuLoginClose = '.signFlowModal button.Modal-closeButton';
+    const zhihuLoginActions = '.signFlowModal button, .signFlowModal a[href], .signFlowModal input:not([type="hidden"])';
     const zhihuCommentClose = '.CommentListModal > button[aria-label="关闭"]';
     const zhihuExpand = 'button.QuestionRichText-more, button.ContentItem-expandButton, button[data-content-toggle-placement="actions"]';
     const zhihuActions = `${remainingAnswers}, .CommentListModal button, main button, main a[href]`;
@@ -26,7 +27,7 @@
     const isIfengExpand = element => isIfengArticle && element.matches(ifengExpand) &&
         /^(?:点击)?(?:展开|展示|显示|查看|阅读)全文$/.test(element.textContent.replace(/\s/g, ''));
     const isZhihuAction = element => isZhihuQuestion && (element.matches(
-        `${remainingAnswers}, ${zhihuCommentClose}, ${zhihuExpand}`
+        `${remainingAnswers}, ${zhihuCommentClose}, ${zhihuExpand}, ${zhihuLoginActions}`
     ) || (element.matches('main button, main a[href], .CommentListModal button') &&
         /^(?:显示全部|阅读全文|展开全文|收起全文|收起回答|收起评论|(?:\d+\s*条)?评论|(?:查看(?:全部|更多)?|展开其他)\s*\d+\s*条(?:评论|回复)|(?:查看更多|查看全部)(?:\s*\d+\s*个?)?(?:回答|答案|内容)?)(?:\s|$)/
             .test(element.textContent.replace(/[\u200B-\u200D\uFEFF]/g, '').trim())));
@@ -96,21 +97,35 @@
         return controls;
     }
 
+    function focusViewport() {
+        const viewport = isZhihuQuestion ? window.visualViewport : null;
+        const top = viewport?.offsetTop ?? 0;
+        const left = viewport?.offsetLeft ?? 0;
+        return {
+            top,
+            left,
+            bottom: top + (viewport?.height ?? innerHeight),
+            right: left + (viewport?.width ?? innerWidth),
+        };
+    }
+
     function visibleControls() {
-        if (isZhihuQuestion && document.querySelector('.signFlowModal')?.getClientRects().length) return [];
+        const login = visibleZhihuLogin();
         const modal = visibleCommentModal();
-        const root = modal || document;
+        const root = login || modal || document;
         if (cachedControls?.root !== root) {
-            cachedControls = { root, controls: collectControls(root, modal ? 'button' : candidateSelector) };
+            const selector = login ? 'button, a[href], input:not([type="hidden"])' : modal ? 'button' : candidateSelector;
+            cachedControls = { root, controls: collectControls(root, selector) };
         }
 
         const controls = [];
+        const viewport = focusViewport();
         for (const { element, isAction, isEmbeddedPlayer } of cachedControls.controls) {
             const rect = element.getBoundingClientRect();
-            const visibleHeight = Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0);
+            const visibleHeight = Math.min(rect.bottom, viewport.bottom) - Math.max(rect.top, viewport.top);
             if (rect.width < (isAction ? 24 : 80) || rect.height < (isAction ? 16 : 45) ||
                 visibleHeight < Math.min(rect.height / 2, 120) ||
-                rect.right <= 0 || rect.left >= innerWidth || getComputedStyle(element).visibility !== 'visible') continue;
+                rect.right <= viewport.left || rect.left >= viewport.right || getComputedStyle(element).visibility !== 'visible') continue;
             if (isEmbeddedPlayer && !element.querySelector(`video, ${startPlaybackSelector}`)) continue;
             controls.push({ element, isAction, rect });
         }
@@ -133,15 +148,26 @@
         const direction = expansionDirection;
         scrollChangedFocus = false;
         const visible = visibleControls();
+        const login = visibleZhihuLogin();
+        if (login && !login.contains(focusedVideo)) {
+            const close = visible.find(({ element }) => element.matches(zhihuLoginClose));
+            if (close) {
+                setFocus(close.element);
+                alignOutline(close.rect);
+                return;
+            }
+        }
         const currentAction = visible.find(({ element, isAction }) => isAction && element === focusedVideo);
         if (currentAction && !preferExpansion) {
             alignOutline(currentAction.rect);
             return;
         }
         const expansions = preferExpansion ? visible.filter(({ element, isAction }) => isAction &&
-            (element.matches(zhihuExpand) || /^(?:阅读全文|展开全文)/.test(element.textContent.trim()))) : [];
-        let anchor = innerHeight / 2;
-        if (expansions.length && direction) anchor = direction < 0 ? 0 : innerHeight;
+            (element.matches(`${zhihuExpand}, ${remainingAnswers}`) ||
+                /^(?:阅读全文|展开全文)/.test(element.textContent.trim()))) : [];
+        const viewport = focusViewport();
+        let anchor = (viewport.top + viewport.bottom) / 2;
+        if (expansions.length && direction) anchor = direction < 0 ? viewport.top : viewport.bottom;
         let closest = null;
         let closestDistance = Infinity;
         for (const control of expansions.length ? expansions : visible) {
@@ -176,6 +202,12 @@
         return modal?.getClientRects().length ? modal : null;
     }
 
+    function visibleZhihuLogin() {
+        if (!isZhihuQuestion || !document.documentElement.hasAttribute('data-today-news-user-login')) return null;
+        const modal = document.querySelector('.signFlowModal');
+        return modal?.getClientRects().length ? modal : null;
+    }
+
     function canScroll(element) {
         return element.clientHeight > 0 && element.scrollHeight > element.clientHeight &&
             ['scroll', 'auto'].includes(getComputedStyle(element).overflowY);
@@ -183,6 +215,16 @@
 
     function scrollReader(offset) {
         if (!isZhihuQuestion) return false;
+        if (visibleZhihuLogin()) {
+            const actions = visibleControls().filter(({ isAction }) => isAction);
+            if (actions.length) {
+                const current = actions.findIndex(({ element }) => element === focusedVideo);
+                const next = actions[(current + (offset > 0 ? 1 : -1) + actions.length) % actions.length];
+                setFocus(next.element);
+                alignOutline(next.rect);
+            }
+            return true;
+        }
         const modal = visibleCommentModal();
         if (!modal) {
             commentScroller = null;
@@ -201,14 +243,17 @@
         return true;
     }
 
-    function closeReadingOverlay() {
-        if (isZhihuQuestion) {
-            const close = document.querySelector(zhihuLoginClose);
-            if (close?.getClientRects().length) {
-                close.click();
-                return true;
-            }
+    function closeZhihuLogin() {
+        const close = visibleZhihuLogin()?.querySelector('button.Modal-closeButton');
+        if (close?.getClientRects().length) {
+            close.click();
+            return true;
         }
+        return false;
+    }
+
+    function closeReadingOverlay() {
+        if (closeZhihuLogin()) return true;
         if (visibleCommentModal()) {
             const close = document.querySelector(zhihuCommentClose);
             if (close) {
@@ -238,6 +283,7 @@
     const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleFocus) : null;
     window.todayNewsWebFocus = {
         closeReadingOverlay,
+        closeZhihuLogin,
         scrollReader,
         setActive(value) {
             if (value === active) return;
@@ -298,6 +344,7 @@
         event.stopImmediatePropagation();
         if (event.repeat) return;
         if (isPageAction(focusedVideo)) {
+            if (focusedVideo.matches(remainingAnswers)) window.todayNewsAllowZhihuLogin?.();
             focusedVideo.click();
         } else if (focusedVideo.matches(embeddedPlayerSelector)) {
             const video = focusedVideo.querySelector('video');

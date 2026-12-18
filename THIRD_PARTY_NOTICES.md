@@ -1,5 +1,7 @@
 # Third-Party Notices
 
+当前版本不再包含播放器和片源功能；相关条目保留为历史版权及许可记录。
+
 - LanternTV 提供电视端布局、遥控器导航和播放器接入的基础代码，沿用原仓库的 MIT 许可证和版权声明。[许可证](LICENSE)
 - 播放器中的 Material Design Icons 源自 Google LLC 的 Material Icons，适用 Apache License 2.0。[许可证](licenses/Material-Icons-Apache-2.0.txt)
 - OkDownload 由 LingoChamp Inc. 开发，适用 Apache License 2.0。[许可证](licenses/Material-Icons-Apache-2.0.txt)

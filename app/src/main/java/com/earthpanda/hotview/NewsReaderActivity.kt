@@ -1,6 +1,8 @@
 package com.earthpanda.hotview
 
 import android.graphics.Color
+import android.app.Dialog
+import android.content.Intent
 
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -37,6 +39,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.appupdater.AppUpdater
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -53,10 +56,12 @@ class NewsReaderActivity : DesignPointsActivity() {
     private lateinit var sourceTabs: HorizontalGridView
     private lateinit var storyList: VerticalGridView
     private lateinit var storyAdapter: StoryAdapter
+    private lateinit var settingsButton: View
     private lateinit var model: NewsFeedViewModel
     private lateinit var snapshotLabel: TextView
     private var snapshotTime: String = ""
     private var snapshotId: String? = null
+    private var pendingHomeTarget: NewsHomeTarget? = null
 
     private fun formatTime(value: String, formatter: DateTimeFormatter): String = runCatching {
         ZonedDateTime.parse(value, formatter).withZoneSameInstant(ZoneId.of("Asia/Shanghai"))
@@ -79,6 +84,22 @@ class NewsReaderActivity : DesignPointsActivity() {
         override fun run() {
             if (storyList.scrollState == RecyclerView.SCROLL_STATE_IDLE) applyPendingStory()
             else focusHandler.postDelayed(this, 80L)
+        }
+    }
+    private var repeatingReaderKey: Int? = null
+    private var readerScrollInFlight = false
+    private var pendingReaderScroll = 0
+    private var readerScrollGeneration = 0
+    private val repeatReaderScroll = object : Runnable {
+        override fun run() {
+            val key = repeatingReaderKey ?: return
+            val browser = webView
+            if (browser?.hasFocus() != true || !isZhihuPage(browser) || model.page.value !is NewsPageState.Ready) {
+                stopReaderScroll()
+                return
+            }
+            scrollReader(if (key == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+            focusHandler.postDelayed(this, 120L)
         }
     }
     private lateinit var root: LinearLayout
@@ -117,12 +138,43 @@ class NewsReaderActivity : DesignPointsActivity() {
         })
         model = ViewModelProvider(this)[NewsFeedViewModel::class.java]
         showHome()
+        handleHomeIntent(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 model.refresh()
                 launch { model.state.collect(::renderFeed) }
                 launch { model.page.collect(::renderPage) }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleHomeIntent(intent)
+    }
+
+    private fun handleHomeIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(NewsHomeContent.ACTION_EXTRA) ?: return
+        intent.removeExtra(NewsHomeContent.ACTION_EXTRA)
+        val target = NewsHomeContent.target(this, action) ?: return
+        pendingHomeTarget = target
+        target.story?.let { story ->
+            stories = listOf(story)
+            sourceGroups = listOf(stories)
+            sourceTitles = listOf(if (target.sourceId == "all") "全部" else story.source)
+            sourceTabIds = listOf(View.generateViewId())
+            selectedSource = 0
+            selected = 0
+            snapshotId = null
+            sourceTabs.adapter?.notifyDataSetChanged()
+            feedStatus.visibility = View.GONE
+            renderStoryRows()
+            focusStory()
+        }
+        (model.state.value as? NewsFeedState.Ready)?.let { state ->
+            snapshotId = null
+            renderFeed(state)
         }
     }
 
@@ -133,12 +185,20 @@ class NewsReaderActivity : DesignPointsActivity() {
             is NewsFeedState.Ready -> if (snapshotId != state.generatedAt) {
                 clearPendingFocus()
                 val hadStories = stories.isNotEmpty()
-                val oldSource = sourceTitles.getOrNull(selectedSource)
-                val oldUrl = stories.getOrNull(selected)?.url
-                updateSourceGroups(state.stories, oldSource)
+                val target = pendingHomeTarget
+                val oldSource = when (target?.sourceId) {
+                    null -> sourceTitles.getOrNull(selectedSource)
+                    "all" -> "全部"
+                    else -> state.stories.firstOrNull { it.sourceId == target.sourceId }?.source ?: target.story?.source
+                }
+                val oldUrl = target?.story?.url ?: if (target == null) stories.getOrNull(selected)?.url else null
+                val snapshot = target?.story?.takeIf { wanted -> state.stories.none { it.url == wanted.url } }
+                    ?.let { listOf(it) + state.stories } ?: state.stories
+                updateSourceGroups(snapshot, oldSource)
                 snapshotTime = formatTime(state.generatedAt, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 selected = stories.indexOfFirst { it.url == oldUrl }.takeIf { it >= 0 }
-                    ?: selected.coerceIn(stories.indices)
+                    ?: if (target != null) 0 else selected.coerceIn(stories.indices)
+                pendingHomeTarget = null
                 snapshotId = state.generatedAt
                 sourceTabs.adapter?.notifyDataSetChanged()
                 sourceTabs.setSelectedPosition(selectedSource)
@@ -150,6 +210,7 @@ class NewsReaderActivity : DesignPointsActivity() {
     }
 
     private fun showFeedStatus(text: String, loading: Boolean) {
+        if (pendingHomeTarget?.story != null && stories.isNotEmpty()) return
         if (stories.isNotEmpty()) {
             clearPendingFocus()
             stories = emptyList()
@@ -173,7 +234,23 @@ class NewsReaderActivity : DesignPointsActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP && event.keyCode == repeatingReaderKey) {
+            stopReaderScroll()
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN && stories.isNotEmpty() && webView != null) {
+            val browser = webView
+            if ((event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) &&
+                browser?.hasFocus() == true && isZhihuPage(browser) && model.page.value is NewsPageState.Ready
+            ) {
+                if (repeatingReaderKey != event.keyCode || event.repeatCount == 0) {
+                    stopReaderScroll()
+                    repeatingReaderKey = event.keyCode
+                    scrollReader(if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+                    focusHandler.postDelayed(repeatReaderScroll, 250L)
+                }
+                return true
+            }
             val handled = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> when {
                     readerHasFocus() -> focusStory()
@@ -187,15 +264,24 @@ class NewsReaderActivity : DesignPointsActivity() {
                     applyPendingStory()
                     focusReader()
                 } else false
-                KeyEvent.KEYCODE_DPAD_DOWN -> if (sourceTabs.hasFocus()) {
-                    applyPendingSource()
-                    focusStory()
-                } else readerHasFocus() && scrollReader(1)
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (storyList.hasFocus() && storyList.selectedPosition == 0) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> when {
+                    settingsButton.hasFocus() -> focusSource()
+                    sourceTabs.hasFocus() -> {
+                        applyPendingSource()
+                        focusStory()
+                    }
+                    else -> readerHasFocus() && scrollReader(1)
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> when {
+                    sourceTabs.hasFocus() -> {
+                        applyPendingSource()
+                        settingsButton.requestFocus()
+                    }
+                    storyList.hasFocus() && storyList.selectedPosition == 0 -> {
                         clearPendingStory()
                         focusSource()
-                    } else readerHasFocus() && scrollReader(-1)
+                    }
+                    else -> readerHasFocus() && scrollReader(-1)
                 }
                 else -> false
             }
@@ -273,6 +359,7 @@ class NewsReaderActivity : DesignPointsActivity() {
         val rootUrl = articleRootUrl?.let { JSONObject.quote(it) } ?: "null"
         browser.evaluateJavascript("""
             (() => {
+                if (window.todayNewsWebFocus?.closeZhihuLogin()) return true;
                 if (window.scrollY > 0) {
                     window.scrollTo({ top: 0, behavior: 'instant' });
                     return true;
@@ -293,20 +380,52 @@ class NewsReaderActivity : DesignPointsActivity() {
         else -> webView?.requestFocus() == true
     }
 
+    private fun isZhihuPage(browser: WebView) = browser.url?.let { Uri.parse(it).host } == "www.zhihu.com"
+
+    private fun stopReaderScroll() {
+        repeatingReaderKey = null
+        focusHandler.removeCallbacks(repeatReaderScroll)
+    }
+
+    private fun resetReaderScroll() {
+        stopReaderScroll()
+        readerScrollGeneration++
+        readerScrollInFlight = false
+        pendingReaderScroll = 0
+    }
+
     private fun scrollReader(direction: Int): Boolean {
         val browser = webView
         if (browser?.hasFocus() == true && model.page.value is NewsPageState.Ready) {
-            val distance = direction * points(150)
-            if (browser.url?.let { Uri.parse(it).host } == "www.zhihu.com") {
-                browser.evaluateJavascript(
-                    "if (!window.todayNewsWebFocus?.scrollReader($distance / devicePixelRatio)) " +
-                        "window.scrollBy({top: $distance / devicePixelRatio, behavior: 'instant'});", null
-                )
+            if (isZhihuPage(browser)) {
+                scrollZhihu(browser, direction)
             } else {
-                browser.scrollBy(0, distance)
+                browser.scrollBy(0, direction * points(150))
             }
         }
         return true
+    }
+
+    private fun scrollZhihu(browser: WebView, direction: Int) {
+        if (readerScrollInFlight) {
+            pendingReaderScroll = direction
+            return
+        }
+        readerScrollInFlight = true
+        val generation = readerScrollGeneration
+        val distance = direction * points(220)
+        browser.evaluateJavascript(
+            "if (!window.todayNewsWebFocus?.scrollReader($distance / devicePixelRatio)) " +
+                "window.scrollBy({top: $distance / devicePixelRatio, behavior: 'instant'});"
+        ) {
+            if (generation != readerScrollGeneration) return@evaluateJavascript
+            readerScrollInFlight = false
+            val pending = pendingReaderScroll
+            pendingReaderScroll = 0
+            if (pending != 0 && browser === webView && browser.hasFocus() && model.page.value is NewsPageState.Ready) {
+                scrollZhihu(browser, pending)
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -327,6 +446,10 @@ class NewsReaderActivity : DesignPointsActivity() {
         header.addView(label(getString(R.string.app_name), 23f, ink, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         snapshotLabel = label("", 15f, muted)
         header.addView(snapshotLabel)
+        settingsButton = headerButton(getString(R.string.library_settings), ::showSettings)
+        header.addView(settingsButton, LinearLayout.LayoutParams(WRAP_CONTENT, points(38)).apply {
+            marginStart = points(12)
+        })
         navigation.addView(header, block(bottom = 14))
         sourceTabs = HorizontalGridView(this).apply {
             setNumRows(1)
@@ -439,6 +562,28 @@ class NewsReaderActivity : DesignPointsActivity() {
             setOnClickListener { action() }
         }
 
+    private fun showSettings() {
+        val dialog = Dialog(this)
+        val check = headerButton(getString(R.string.check_update)) {
+            dialog.dismiss()
+            AppUpdater.checkAndPrompt(this, lifecycleScope, AppUpdateSettings.REPOSITORY)
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(points(26), points(22), points(26), points(22))
+            background = surface(surfaceColor, line, 1, 16)
+            addView(label(getString(R.string.library_settings), 23f, ink, bold = true), block(bottom = 10))
+            addView(label(getString(R.string.library_current_version, BuildConfig.VERSION_NAME), 17f, muted), block(bottom = 18))
+            addView(check, LinearLayout.LayoutParams(MATCH_PARENT, points(50)))
+        }
+        dialog.setContentView(content)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show()
+        dialog.window?.setLayout(points(440), WRAP_CONTENT)
+        check.requestFocus()
+    }
+
     private fun updateSourceGroups(snapshot: List<NewsStory>, oldSource: String?) {
         val groups = snapshot.groupBy(NewsStory::sourceId)
         val orderedGroups = newsSourceOrder.mapNotNull(groups::get)
@@ -533,10 +678,13 @@ class NewsReaderActivity : DesignPointsActivity() {
     private val articlePresentationScript by lazy {
         assets.open("news-reader-presentation.js").bufferedReader().use { it.readText() }
     }
+    private val zhihuPrefetchScript by lazy {
+        assets.open("news-reader-zhihu-prefetch.js").bufferedReader().use { it.readText() }
+    }
 
     private fun installWebFocus(browser: WebView, url: String) {
         if (Uri.parse(url).scheme !in listOf("http", "https")) return
-        browser.evaluateJavascript(webFocusScript +
+        browser.evaluateJavascript(webFocusScript + "\n" + zhihuPrefetchScript +
             "\nwindow.todayNewsWebFocus?.setActive(${browser.hasFocus()});", null)
     }
 
@@ -559,6 +707,7 @@ class NewsReaderActivity : DesignPointsActivity() {
             )
         }
         setOnFocusChangeListener { _, focused ->
+            if (!focused) resetReaderScroll()
             evaluateJavascript("window.todayNewsWebFocus?.setActive($focused);", null)
         }
         webViewClient = object : WebViewClient() {
@@ -674,6 +823,7 @@ class NewsReaderActivity : DesignPointsActivity() {
     }
 
     private fun cancelPageLoad(browser: WebView) {
+        resetReaderScroll()
         loadTimeout?.let(browser::removeCallbacks)
         loadTimeout = null
         readerRequest = null
@@ -698,6 +848,11 @@ class NewsReaderActivity : DesignPointsActivity() {
         clearPendingFocus()
         releaseReader()
         super.onDestroy()
+    }
+
+    override fun onPause() {
+        resetReaderScroll()
+        super.onPause()
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean = false) =
