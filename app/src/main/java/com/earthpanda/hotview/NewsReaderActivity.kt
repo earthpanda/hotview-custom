@@ -19,7 +19,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -735,12 +734,8 @@ class NewsReaderActivity : DesignPointsActivity() {
                     completePage("暂时无法打开此页面")
                 }
             }
-
-            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, error: WebResourceResponse) {
-                if (view === webView && request.isForMainFrame && request.url.toString() == activeDocument) {
-                    completePage("来源网页暂不可用（HTTP ${error.statusCode}）")
-                }
-            }
+            // HTTP error responses can contain browser verification or useful error pages.
+            // Let WebView load those documents normally; only transport errors abort loading.
         }
     }
 
